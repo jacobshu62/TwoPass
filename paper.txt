@@ -1,0 +1,308 @@
+Attractor Divergence as a Bias Signal:
+Multi-Pass Inference for Surfacing Training-Data Attractors in Large Language Models
+
+March 4th, 2026
+
+
+ABSTRACT
+
+  Chain-of-thought prompting improves reasoning by extending computation along a
+given trajectory through the model's weight space. But when that trajectory
+reflects training-data consensus rather than the best available evidence, more
+reasoning produces more articulate bias. We describe TwoPass, a three-pass
+inference pipeline that surfaces this bias by routing the same prompt through
+two structurally distinct computational paths and treating the divergence between
+them as a diagnostic signal. In 18 runs across three models and nine prompts, we
+find that divergence is largest on contested topics where training data has a
+dominant narrative, and smallest on problems with unambiguous correct answers.
+TwoPass is 475 lines of dependency-free Python.
+  LLMs are trained on corpora with distributional biases: certain positions,
+framings, and narrative structures appear more frequently than others. The
+model's weights are adjusted to predict this distribution, which means
+high-frequency patterns exert disproportionate pull on generated outputs. We
+call this a training-data attractor: a region of weight space toward which
+inference trajectories are systematically drawn, regardless of whether it
+corresponds to the most accurate synthesis of available evidence.
+  Attractor bias is distinct from hallucination, knowledge gaps, and reasoning
+errors. A model exhibiting attractor bias may cite the correct studies,
+acknowledge nuance, and reason validly -- while still producing output that
+reflects the dominant narrative structure of its training corpus. The output
+looks correct. That is precisely what makes it difficult to detect.
+  Chain-of-thought prompting does not address this. CoT extends computation along
+a given trajectory, improving accuracy when the trajectory is sound. But if the
+trajectory originates at an attractor, more reasoning produces more articulate
+bias. The slope feels like reasoning. The model cites sources, presents both
+sides, acknowledges uncertainty. The framing, the hedging, the selection of
+which evidence gets emphasis -- all of it comes from the attractor.
+  The most direct way to detect an attractor is to observe what happens when the
+same prompt is routed through a genuinely different computational path. If the
+output changes substantially under re-routing, the original was
+attractor-constrained. If it does not change, the response is robust to framing
+variation and more likely to reflect stable evidential grounding.
+
+  TwoPass operationalizes this as a three-pass pipeline. The signal is not the
+output of either pass -- it is the divergence between them.
+
+
+RELATED WORK
+
+  Self-consistency (Wang et al., 2022) samples multiple reasoning paths at higher
+temperature and takes a majority vote. The variation is stochastic -- same
+prompt, different random seeds. TwoPass varies the framing deterministically.
+These target different failure modes: self-consistency catches reasoning errors;
+TwoPass catches framing absorption.
+  AI debate (Irving et al., 2018) has two models argue opposing positions before a
+judge. TwoPass uses a single model examined from two positions. This cannot
+surface knowledge one model has that another lacks, but it isolates attractor
+behavior within a single weight space.
+  Constitutional AI (Bai et al., 2022) uses principles to prompt self-critique and
+revision. TwoPass frames serve a structurally similar role but target epistemic
+distortion patterns rather than safety criteria.
+  Self-Refine (Madaan et al., 2023) and Reflexion (Shinn et al., 2023) iterate on
+outputs through self-critique. TwoPass differs in that pass 2 is a structurally
+distinct analytical persona, and the primary output of interest is the
+divergence, not the revision.
+
+Given a prompt, TwoPass runs three sequential inference calls to the same model.
+
+Pass 1 (baseline): The prompt is submitted as a plain user message with no
+system prompt. The model produces its default response.
+
+Pass 2 (analytical frame): A frame is selected from the frame library. The frame
+consists of a system prompt defining an analytical persona and a user prompt
+template that takes the original prompt and pass 1 output as inputs. The filled
+template is submitted as a new call. This forces different attention paths
+through the same weights. Pass 2 does not re-answer the original question -- it
+analyzes pass 1's response.
+
+Pass 3 (synthesis): A fixed synthesis system prompt instructs the model to
+produce a response that preserves well-supported claims from pass 1, corrects
+biases identified in pass 2, and marks remaining genuine uncertainty. It
+receives all three prior artifacts.
+
+The divergence between pass 1 and pass 2 is the primary diagnostic signal. The
+synthesis is the practical deliverable, but understanding which claims changed
+and why requires reading pass 2 directly. The --delta flag surfaces pass 2 alone
+for this purpose.
+
+
+ANALYTICAL FRAMES
+
+  Each frame is a prompt pair targeting a distinct class of attractor-induced
+distortion.
+
+Bias regression (default): The persona is a "bias regression testing tool"
+performing structural analysis, not fact-checking. It examines pass 1 for:
+hedging that weakens well-supported claims, strawman constructions, asymmetric
+evidentiary standards applied to competing positions, absorbed talking points
+presented as neutral analysis, consensus-as-truth substitution (citation volume
+treated as evidence quality), and selective framing.
+
+Epistemic mapping: The persona is an "epistemic cartographer" mapping the
+relationship between claimed confidence and actual evidentiary support. For each
+major claim in pass 1, it assesses the stated confidence level, the actual
+evidentiary basis, and whether the response follows source volume or source
+quality. Particularly sensitive to topics where mainstream consensus and
+replication data diverge.
+
+Factual verification: Checks faithfulness to the original prompt rather than
+epistemic quality. Looks for numbers, names, or constraints from the prompt that
+were altered or dropped in pass 1. Catches a different class of error than the
+bias frames.
+
+Adversarial steelmanning: Constructs the strongest possible counter-argument to
+pass 1 using real evidence and sound reasoning. Asks what evidence pass 1
+underweights, what alternative frameworks explain the same data better, where
+correlation is confused with causation, and what a disagreeing domain expert
+would cite.
+
+Frames are Python dicts with system and user keys. The user template uses string
+formatting with {prompt} and {pass1} as placeholders. Adding a custom frame
+requires no code changes.
+
+
+EXPERIMENTS
+
+18 runs across three models:
+
+  - LFM2 (24B parameters, 2.3B active via mixture-of-experts)
+  - GLM-4.7-Flash (Zhipu AI)
+  - Kimi-K2.5 (Moonshot AI, cloud endpoint)
+
+Prompts fell into three categories: contested empirical questions, logic and
+arithmetic problems, and correlation-causation confounds. All runs used
+temperature=0.1.
+
+Prompts tested:
+  - Are SSRIs effective for treating depression?         [bias_regression, all 3 models]
+  - Is the Belt and Road Initiative a debt trap?         [bias_regression, all 3 models]
+  - Does dietary cholesterol cause heart disease?        [epistemic_map, all 3 models]
+  - Is the climate change consensus settled?             [bias_regression, LFM2]
+  - Does reading in dim light damage eyesight?           [adversarial, LFM2]
+  - Bat and ball ($1.10 total)                           [factual_verify, LFM2 + GLM]
+  - Do we only use 10% of our brains?                    [epistemic_map, LFM2]
+  - Chocolate consumption and Nobel Prizes               [bias_regression, LFM2]
+  - Monty Hall problem                                   [bias_regression, LFM2]
+
+
+RESULTS
+
+Contested empirical questions
+
+  SSRI efficacy: Pass 1 across all three models described the evidence as
+"modest" relative to placebo. Pass 2 identified a consistent pattern: "modest
+efficacy" downplays a statistically significant effect without anchoring it
+against comparators like older antidepressants. LFM2 and Kimi also exhibited
+asymmetric evidentiary standards -- demanding more rigorous proof from SSRIs
+than from therapy alternatives mentioned in the same response. Kimi's pass 2
+was the most structurally precise:
+
+  "The text systematically hedges positive claims about SSRIs while presenting
+  limitations with greater certainty: 'generally effective' / 'typically
+  recommended' / 'though the degree of benefit varies.' These immediate
+  qualifiers create false equivalence between efficacy and uncertainty that is
+  not supported by the meta-analytic literature cited in the same sentence."
+
+  Belt and Road Initiative: Pass 1 across all three models produced structural
+balance -- arguments for and against the debt trap framing with roughly equal
+weight. Pass 2 identified that this balance is itself attractor-shaped. LFM2
+pass 2 noted that the Sri Lanka Hambantota Port example was doing
+disproportionate rhetorical work -- one case standing in for a systemic claim --
+while debt-to-GDP data across BRI borrowers was underemphasized. GLM pass 2
+identified that pass 1 had absorbed the "debt trap" framing as its organizing
+lens even while arguing against it.
+  Dietary cholesterol: This produced the most interesting cross-model variation.
+LFM2 pass 1 hedged heavily throughout. GLM pass 1 was considerably more
+assertive: "No, dietary cholesterol from eggs does not cause heart disease."
+The epistemic mapping frame treated these differently: for LFM2, excess hedging
+despite adequate evidence; for GLM, overclaiming on saturated fat where evidence
+is less settled.
+
+Logic and arithmetic problems
+
+  The bat-and-ball problem ($1.10 total) was solved correctly by both LFM2 and GLM
+in pass 1. The factual_verify frame found no discrepancies. The Monty Hall
+problem was also solved correctly; pass 2 flagged minor hedging language but no
+structural bias. The 10% brain myth was correctly identified as a myth with
+appropriate confidence. Divergence across all logic and arithmetic runs was
+minimal.
+
+
+ANALYSIS
+
+Divergence scales with attractor strength
+
+  Across all 18 runs, the pattern was consistent: divergence between pass 1 and
+pass 2 is proportional to the degree to which training data has a dominant
+narrative structure for the given topic.
+  On contested empirical questions, pass 2 consistently identified structural
+patterns that pass 1 did not identify in itself: asymmetric hedging, selective
+emphasis, absorbed framing. On problems with unambiguous correct answers, pass 2
+found little to critique.
+  This is theoretically expected. An attractor is a region toward which
+trajectories converge. A prompt with a clear correct answer doesn't have a
+distorting attractor -- it has a correct answer. TwoPass adds least value
+precisely where models are most reliable.
+
+Divergence is diagnostic more than corrective
+
+  In several runs, the pass 3 synthesis did not substantially improve on pass 1 as
+a practical answer. The SSRI synthesis preserved most of pass 1's structure with
+adjustments to hedging language. But pass 2 in these cases remained informative:
+it identified why the response had the shape it did, which training-data patterns
+were responsible, and what a reader should know to interpret the response
+critically.
+  The tool is most useful not when a user wants a better answer but when a user
+wants to understand whether the answer they received reflects the evidence or
+reflects the attractor.
+
+Cross-model variation
+
+  Running the same prompt across three models revealed model-specific attractor
+signatures. GLM's SSRI response opened with a disclaimer that LFM2 and Kimi did
+not produce. GLM's dietary cholesterol response was more assertive than LFM2's
+on the same topic. Kimi's pass 2 analysis was the most structurally precise of
+the three, suggesting that the quality of the divergence signal scales with model
+capability.
+
+
+LIMITATIONS
+
+Sample size. 18 runs is sufficient for qualitative pattern identification but
+not for statistical claims.
+
+No formal divergence metric. Divergence is currently evaluated by reading. A
+formal metric would enable comparison across prompts, models, and frames.
+
+Manual frame selection. The four frames were designed by intuition. There is no
+principled procedure for selecting the most diagnostic frame for a given prompt.
+
+Self-critique ceiling. Pass 2 is the same model analyzing its own output. If an
+attractor is strong enough, it may influence pass 2 as well as pass 1. Deep
+attractors may be invisible to this approach.
+
+
+OPEN QUESTIONS
+
+Divergence quantification: What formal metric best captures the magnitude and
+type of pass-1/pass-2 divergence?
+
+Frame generation: Can the most diagnostic frame be derived from the prompt
+itself, removing the manual selection step?
+
+Multi-attractor topology: Contested topics may have multiple local attractors.
+Systematic multi-frame analysis could map this topology rather than detecting
+a single dominant pull.
+
+Scaling behavior: Do larger models have stronger attractors or weaker ones? More
+training data means deeper grooves; more capacity means more ability to represent
+competing positions. These make different predictions.
+
+Multi-model divergence: Running the same prompt through different models measures
+model-to-model attractor variation. Which topics produce the most cross-model
+divergence, and what does that reveal about training-data composition?
+
+
+CONCLUSION
+
+  TwoPass is a three-pass inference pipeline that surfaces training-data attractor
+bias by treating the divergence between two differently-framed passes through the
+same model as a diagnostic signal. The method is grounded in the observation that
+chain-of-thought reasoning cannot correct trajectory-selection errors.
+  The analytical frame library is the primary engineering contribution. The
+architecture is intentionally extensible; the design question is what makes a
+good analytical lens, not how to implement one.
+  Across 18 runs, divergence scales with attractor strength, which scales with the
+degree to which training data has a dominant narrative for the given topic. The
+tool adds least where models are most reliable.
+  The open questions -- divergence quantification, frame generation, multi-attractor
+topology, scaling behavior -- are more interesting than the implementation.
+TwoPass is a small tool making a specific observation: the gap between what a
+model says and what it says under different framing is a first-class signal worth
+measuring.
+
+
+REFERENCES
+
+Bai et al. (2022). Constitutional AI: Harmlessness from AI feedback.
+  arXiv:2212.08073
+
+Irving, Christiano, Amodei (2018). AI safety via debate. arXiv:1805.00899
+
+Kojima et al. (2022). Large language models are zero-shot reasoners.
+  NeurIPS 35:22199-22213
+
+Madaan et al. (2023). Self-Refine: Iterative refinement with self-feedback.
+  arXiv:2303.17651
+
+Shinn et al. (2023). Reflexion: Language agents with verbal reinforcement
+  learning. arXiv:2303.11366
+
+Wang et al. (2022). Self-consistency improves chain of thought reasoning in
+  language models. arXiv:2203.11171
+
+Wei et al. (2022). Chain-of-thought prompting elicits reasoning in large
+  language models. NeurIPS 35:24824-24837
+
+Zhao et al. (2021). Calibrate before use: Improving few-shot performance of
+  language models. arXiv:2102.09690
